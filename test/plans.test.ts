@@ -130,3 +130,13 @@ test('a plain cancel keeps CANCELLED and its reason in words', async () => {
   assert.equal(toPlan(c).cancellationReason, 'Amount not available');
   assert.equal(toPlan(c).modified, false);
 });
+
+test('an instalment still in progress is not counted as failed (Akshita\'s SIPs, 26 Nov: "1 failed" on a submitted one)', async () => {
+  const { toPlan } = await import('../src/map.ts');
+  const inFlight = toPlan({ ...sip('submitted', { received: true }, 'awaiting_payment'), paid_count: 0 });
+  assert.equal(inFlight.installmentsPlaced, 1);
+  assert.equal(inFlight.installmentsSucceeded, 0);
+  assert.equal(inFlight.installmentsFailed, 0);
+  assert.equal(toPlan(sip('failed', { failed: true })).installmentsFailed, 1);
+  assert.equal(toPlan(sip('successful', {}, 'active')).installmentsFailed, 0);
+});

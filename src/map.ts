@@ -212,6 +212,8 @@ const sipMandate = (m: UpMandate | null | undefined) => (m ? { type: m.type ?? '
 export function toPlan(p: UpOrder, mandate: UpMandate | null = null) {
   const installments = installmentOrders(p);
   const succeeded = installments.filter((i) => i['state'] === 'successful').length;
+  // only instalments that really failed: one still in progress (submitted, pending) is not a failure
+  const failed = installments.filter((i) => i['state'] === 'failed').length;
   const pause = (p['pause'] ?? null) as Record<string, unknown> | null;
   const cancelled = p.state === 'cancelled';
   return {
@@ -232,6 +234,7 @@ export function toPlan(p: UpOrder, mandate: UpMandate | null = null) {
     remainingInstallments: num(p.remaining_installments),
     installmentsPlaced: installments.length,
     installmentsSucceeded: num(p['paid_count']) ?? succeeded,
+    installmentsFailed: failed,
     pause: pause ? { state: 'PAUSED', from: iso(pause['from']), to: iso(pause['to']) } : null,
     mandate: p.kind === 'sip' ? sipMandate(mandate) : null,
     folioNumber: p.folio ?? null,
