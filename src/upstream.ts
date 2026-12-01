@@ -340,7 +340,9 @@ export const portfolio = (id: string | number, actor: string) =>
     upstream<UpPortfolio>(`/investors/${encodeURIComponent(String(id))}/portfolio`, actor, PortfolioTimeoutMs),
   );
 
-export const orderById = async (id: string, actor: string) => settledPlan(await upstream<UpOrder>(`/orders/${encodeURIComponent(id)}`, actor));
+/** One order or plan. `fresh`: the app backend re-reads it from FP first (Refresh); an older backend ignores the flag. */
+export const orderById = async (id: string, actor: string, { fresh = false } = {}) =>
+  settledPlan(await upstream<UpOrder>(`/orders/${encodeURIComponent(id)}${fresh ? '?refresh=1' : ''}`, actor, fresh ? 45_000 : TimeoutMs));
 
 /** Runs `fn` over `items`, at most `limit` at a time. */
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {

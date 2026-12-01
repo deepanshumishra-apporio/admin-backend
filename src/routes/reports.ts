@@ -44,6 +44,22 @@ type Report = {
 const c = (key: string, label: string, kind: Kind = 'text'): Column => ({ key, label, kind });
 const day = (value: unknown) => (iso(value) ? istDate(ms(value)) : null);
 
+/**
+ * Reports say "PANs, phones and emails are masked" (PROD-ADM-019), so they are: the first two letters of the email's
+ * name and its domain (de***@example.com), the last 4 digits of the mobile (******3210). Staff who need the full
+ * contact open the investor's page.
+ */
+export const maskEmail = (email: string | null | undefined): string | null => {
+  if (!email) return null;
+  const at = email.lastIndexOf('@');
+  if (at < 1) return '***';
+  return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`;
+};
+export const maskMobile = (mobile: string | null | undefined): string | null => {
+  const digits = String(mobile ?? '').replace(/\D/g, '');
+  return digits ? `${'*'.repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}` : null;
+};
+
 const OrderStates = ['under_review', 'pending', 'confirmed', 'submitted', 'successful', 'failed', 'cancelled', 'reversed'];
 const PlanStates = ['active', 'awaiting_payment', 'review_completed', 'cancelled', 'completed', 'failed'];
 
@@ -56,12 +72,12 @@ const Reports: Report[] = [
     statusLabel: 'Stage',
     statuses: JourneyStages.map((s) => ({ value: s, label: StageLabels[s] })),
     columns: [
-      c('name', 'Name'), c('accountType', 'Account type'), c('email', 'Email'), c('phone', 'Mobile'), c('pan', 'PAN (masked)'), c('stage', 'Stage'),
+      c('name', 'Name'), c('accountType', 'Account type'), c('email', 'Email (masked)'), c('phone', 'Mobile (masked)'), c('pan', 'PAN (masked)'), c('stage', 'Stage'),
       c('kycStatus', 'KYC'), c('signedUpAt', 'Signed up', 'datetime'), c('onboardedAt', 'Onboarded', 'datetime'),
       c('investedAmount', 'Invested', 'money'), c('currentValue', 'Current value', 'money'), c('activeSips', 'Active SIPs', 'count'),
     ],
     rows: async (ctx) => (await snapshot(ctx)).facts.map((f) => ({
-      name: f.up.name, accountType: AccountTypeLabels[f.accountType], email: f.up.email, phone: f.up.mobile, pan: f.up.pan_masked, stage: StageLabels[f.stage],
+      name: f.up.name, accountType: AccountTypeLabels[f.accountType], email: maskEmail(f.up.email), phone: maskMobile(f.up.mobile), pan: f.up.pan_masked, stage: StageLabels[f.stage],
       kycStatus: KycStatusLabels[f.kycStatus], signedUpAt: iso(f.up.signed_up_at), onboardedAt: iso(f.up.onboarded_at),
       investedAmount: money0(f.investedAmount), currentValue: money0(f.currentValue), activeSips: f.activeSips,
       _date: day(f.up.signed_up_at), _status: f.stage,

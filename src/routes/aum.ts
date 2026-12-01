@@ -4,7 +4,7 @@ import { audit, authenticate, need } from '../auth.ts';
 import { Csv, listParam, page, pageParams, toCsv, type Ctx, type Router } from '../http.ts';
 import { snapshot } from '../investors.ts';
 import { istDate, money0 } from '../map.ts';
-import { AssetClasses, AssetClassLabels, currentBreakdowns, valuationAsOf, type HoldingLine } from '../valuation.ts';
+import { AssetClasses, AssetClassLabels, currentBreakdowns, valuationAsOf, valuationFailedAt, type HoldingLine } from '../valuation.ts';
 
 const Sorts = ['value_desc', 'value_asc', 'gain_desc', 'gain_asc', 'investor'] as const;
 
@@ -74,6 +74,8 @@ export function aumRoutes(router: Router): void {
       amcs: [...new Set(all.map((r) => r.amc).filter((a): a is string => !!a))].sort(),
       assetClasses: AssetClasses.map((key) => ({ key, label: AssetClassLabels[key] })),
       valuedAt: valuationAsOf(),
+      /** The last run could value nobody (FP down): the figures are from valuedAt, or empty if there was none yet. */
+      valuationFailedAt: valuationFailedAt(),
     };
   });
 

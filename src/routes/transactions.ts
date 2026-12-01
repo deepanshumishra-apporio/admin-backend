@@ -389,14 +389,15 @@ export function transactionRoutes(router: Router): void {
     return found.view;
   });
 
-  // The app backend is the only one that talks to FP, so "refresh" re-reads the order from it. An instalment has no
-  // order of its own at the app backend: its plan is re-read instead, and the instalment picked out of it.
+  // The app backend is the only one that talks to FP, so "refresh" asks it to re-read the order from FP (PROD-ADM-016:
+  // it used to read only the app's stored copy while saying "Checked with FP"). An instalment has no order of its own
+  // at the app backend: its plan is re-read instead, and the instalment picked out of it.
   router.post('/transactions/:orderId/refresh', full, read, async (ctx) => {
     const id = uuidParam(ctx, 'orderId');
     const known = monitored(await snapshot(ctx)).find((r) => r.view.id === id);
     const extId = known?.refreshId ?? (await extIdOf('order', id));
     if (!extId) throw HttpError.notFound('That order could not be found.');
-    const fresh = await orderById(extId, actorOf(ctx));
+    const fresh = await orderById(extId, actorOf(ctx), { fresh: true });
     const snap = await snapshot(ctx, { fresh: true });
     await audit(ctx, 'transaction.refreshed', extId);
     const facts = snap.byExtId.get(String(fresh.user_id));

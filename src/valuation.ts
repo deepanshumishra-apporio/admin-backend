@@ -59,10 +59,14 @@ const SystemActor = 'system:valuation';
 let values = new Map<number, number>();
 let breakdowns = new Map<number, Breakdown>();
 let valuedAt: string | null = null;
+let failedAt: string | null = null;
 let running: Promise<void> | null = null;
 
 export const currentValues = (): Map<number, number> => values;
+/** When holdings were last valued: only a run that valued someone moves it, so it never vouches for an empty result. */
 export const valuationAsOf = (): string | null => valuedAt;
+/** When the last run could value nobody (FP or the app backend down), or null once a run gets through again. */
+export const valuationFailedAt = (): string | null => failedAt;
 export const currentBreakdowns = (): Map<number, Breakdown> => breakdowns;
 
 async function refresh(): Promise<void> {
@@ -71,11 +75,13 @@ async function refresh(): Promise<void> {
   const targets = investors.filter((i) => invested.has(i.id));
   const next = new Map<number, number>();
   const nextBreakdowns = new Map<number, Breakdown>();
+  let valued = 0;
   await mapLimit(targets, 3, async (investor) => {
     try {
       const p = await portfolio(investor.id, SystemActor);
       next.set(investor.id, Number(p.summary?.current ?? 0));
       nextBreakdowns.set(investor.id, breakdownOf(p.holdings ?? []));
+      valued++;
     } catch (error) {
       const previous = values.get(investor.id);
       if (previous !== undefined) next.set(investor.id, previous);
@@ -84,9 +90,17 @@ async function refresh(): Promise<void> {
       console.error('[valuation] skipped an investor:', (error as Error).message);
     }
   });
+  // Nobody could be valued (PROD-ADM-020: FP's production host was down on 1 Dec, and right after an admin restart AUM
+  // read ₹0, "No holdings", while the page said "valued 11:51"). Keep what we had and say when it failed; the next run
+  // tries again.
+  if (targets.length && !valued) {
+    failedAt = new Date().toISOString();
+    throw new Error(`could not value any of ${targets.length} investors`);
+  }
   values = next;
   breakdowns = nextBreakdowns;
   valuedAt = new Date().toISOString();
+  failedAt = null;
 }
 
 export function refreshValuations(): Promise<void> {

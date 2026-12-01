@@ -18,6 +18,7 @@ import {
   KycStatusLabels,
   listItem,
   money0,
+  monthlyAmount,
   ms,
   NextStepLabels,
   orderEvents,
@@ -37,7 +38,7 @@ import {
 } from '../map.ts';
 import { uuidFor } from '../security.ts';
 import { investorDetail as fetchDetail, portfolio, type UpDetailResponse, type UpOrder } from '../upstream.ts';
-import { AssetClasses, AssetClassLabels, currentBreakdowns, currentValues, valuationAsOf } from '../valuation.ts';
+import { AssetClasses, AssetClassLabels, currentBreakdowns, currentValues, valuationAsOf, valuationFailedAt } from '../valuation.ts';
 import { monitored } from './transactions.ts';
 import type { Ctx } from '../http.ts';
 
@@ -140,7 +141,7 @@ function summary(snap: Snapshot) {
       purchasedAmount: money0(purchases.reduce((s, o) => s + Number(o.amount ?? 0), 0)),
       currentValue: money0(f.reduce((s, x) => s + x.currentValue, 0)),
       activeSips: activeSips.length,
-      activeSipMonthlyAmount: money0(activeSips.reduce((s, o) => s + Number(o.amount ?? 0), 0)),
+      activeSipMonthlyAmount: money0(activeSips.reduce((s, o) => s + monthlyAmount(o), 0)),
       mandatesByStatus: [],
     },
   };
@@ -557,5 +558,5 @@ export function investorRoutes(router: Router): void {
   });
 
   // How fresh the dashboard's current values are (not part of the original API; handy when checking the job).
-  router.get('/valuations', full, need('dashboard.read'), () => ({ valuedAt: valuationAsOf(), investors: currentValues().size }));
+  router.get('/valuations', full, need('dashboard.read'), () => ({ valuedAt: valuationAsOf(), valuationFailedAt: valuationFailedAt(), investors: currentValues().size }));
 }

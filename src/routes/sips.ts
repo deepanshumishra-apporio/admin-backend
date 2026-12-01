@@ -6,7 +6,7 @@
 import { actorOf, audit, authenticate, need } from '../auth.ts';
 import { Csv, HttpError, listParam, page, pageParams, toCsv, uuidParam, type Ctx, type Router } from '../http.ts';
 import { snapshot, type Snapshot } from '../investors.ts';
-import { cancelReasonOf, iso, istDate, money, money0, ms, planActive, unitsOf } from '../map.ts';
+import { cancelReasonOf, iso, istDate, money, money0, monthlyAmount, ms, pausedNow, planActive, unitsOf } from '../map.ts';
 import { uuidFor } from '../security.ts';
 import { investorDetail, portfolio, upstreamPost, type UpOrder } from '../upstream.ts';
 
@@ -28,9 +28,6 @@ const Running = new Set<SipStatus>(['ACTIVE', 'PAUSED', 'BOUNCED', 'AWAITING_PAY
 export const SipFrequencies = ['daily', 'calendar_day_daily', 'weekly', 'fortnightly', 'monthly', 'quarterly'] as const;
 const Sorts = ['next', 'amount', 'start', 'investor'] as const;
 
-/** How many times a year each frequency debits, to put every SIP on a monthly footing. */
-const PerYear: Record<string, number> = { daily: 250, calendar_day_daily: 365, weekly: 52, fortnightly: 26, monthly: 12, quarterly: 4, half_yearly: 2, yearly: 1 };
-const monthly = (amount: number, frequency: string) => (amount * (PerYear[frequency] ?? 12)) / 12;
 
 type Instalment = Record<string, unknown>;
 const instalments = (p: UpOrder): Instalment[] => (Array.isArray(p.installments) ? p.installments : []);
@@ -44,7 +41,7 @@ export function sipStatusOf(p: UpOrder): SipStatus {
   if (p.state === 'cancelled') return p.replaced_by ? 'MODIFIED' : 'CANCELLED';
   if (p.state === 'completed' || p.state === 'expired') return 'COMPLETED';
   if (!planActive(p)) return 'FAILED';
-  if (p['pause']) return 'PAUSED';
+  if (pausedNow(p)) return 'PAUSED';
   const latest = instalments(p).filter((i) => i['state'] !== 'cancelled').sort((a, b) => when(b) - when(a))[0];
   if (latest?.['state'] === 'failed') return 'BOUNCED';
   if (p.state === 'awaiting_payment') return 'AWAITING_PAYMENT';
@@ -82,7 +79,7 @@ function rowsOf(snap: Snapshot) {
         cancellationReason: p.state === 'cancelled' ? cancelReasonOf(p) : null,
         createdAt: iso(p.created_at),
         _userId: p.user_id,
-        _monthly: monthly(Number(p.amount ?? 0), frequency),
+        _monthly: monthlyAmount(p),
       };
     });
 }

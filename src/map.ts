@@ -131,6 +131,26 @@ export const isPlan = (o: UpOrder): boolean => o.kind in PlanKinds;
 export const isOrder = (o: UpOrder): boolean => o.kind in OrderKinds;
 const ActivePlanStates = new Set(['active', 'confirmed', 'awaiting_payment']);
 export const planActive = (p: UpOrder): boolean => ActivePlanStates.has(p.state);
+
+/** How many times a year each frequency debits, to put every SIP on a monthly footing. */
+const PerYear: Record<string, number> = { daily: 250, calendar_day_daily: 365, weekly: 52, fortnightly: 26, monthly: 12, quarterly: 4, half_yearly: 2, yearly: 1 };
+/**
+ * A plan's amount per month: a daily ₹500 SIP is ₹500 × 365 / 12 a month, not ₹500. Every page that shows "SIP per
+ * month" uses this, so the Dashboard, the Investors list and Active SIPs agree (PROD-ADM-001).
+ */
+export const monthlyAmount = (p: UpOrder): number => (Number(p.amount ?? 0) * (PerYear[p.frequency ?? 'monthly'] ?? 12)) / 12;
+
+/**
+ * A SIP that is skipping instalments now. A pause the investor has set up but that hasn't begun (FP's skip window opens
+ * 2 days before the first skipped instalment) is not yet a pause: the SIP still debits (PROD-ADM-002). The app backend
+ * says which in `pause.started`; an older one doesn't, so it's worked out from the first skipped date.
+ */
+export function pausedNow(p: UpOrder, now = Date.now()): boolean {
+  const pause = p['pause'] as { started?: boolean; from?: string } | null | undefined;
+  if (!pause) return false;
+  if (typeof pause.started === 'boolean') return pause.started;
+  return !pause.from || istDate(now) >= istDate(Date.parse(`${pause.from}T00:00:00+05:30`) - 2 * 24 * HourMs);
+}
 const TerminalStates = new Set(['successful', 'failed', 'cancelled', 'reversed']);
 export const inFlight = (o: UpOrder): boolean => !TerminalStates.has(o.state);
 
@@ -348,7 +368,7 @@ export function factsFor(up: UpInvestor, all: UpOrder[], values: Map<number, num
     investedAmount,
     currentValue: values.get(up.id) ?? investedAmount,
     activeSips: activeSips.length,
-    sipMonthlyAmount: activeSips.reduce((sum, p) => sum + Number(p.amount ?? 0), 0),
+    sipMonthlyAmount: activeSips.reduce((sum, p) => sum + monthlyAmount(p), 0),
     nextSipDate: nextDates[0] ?? null,
     lastActivityAt: new Date(Math.max(...activity)).toISOString(),
     orders,
@@ -448,7 +468,6 @@ export const OrderTypes = ['PURCHASE', 'SIP_INSTALLMENT', 'REDEMPTION', 'SWP_INS
 
 export function toMonitored(o: UpOrder, f: Facts | undefined) {
   const flag = flagOf(o);
-  const paymentDone = o.payment && (o.payment.status === 'SUCCESS' || o.payment.status === 'FAILED');
   return {
     id: uuidFor('order', o.id),
     kind: o.kind as 'purchase' | 'redemption' | 'switch',
@@ -465,7 +484,9 @@ export function toMonitored(o: UpOrder, f: Facts | undefined) {
     processedUnits: unitsOf(o.processed_units),
     state: o.state.toUpperCase() as (typeof MonitorStates)[number],
     gateway: config.orderGateway,
-    payment: o.payment ? { status: o.payment.status, at: paymentDone ? iso(o.updated_at) : null } : null,
+    // The app backend keeps no time for the payment itself; the order's last update is not it (PROD-ADM-018: "Payment
+    // received 26 Nov" on an order paid 20 Nov), so none is shown rather than a wrong one.
+    payment: o.payment ? { status: o.payment.status, at: null } : null,
     flag,
     failureReason: failureReason(o),
     placedAt: iso(o.created_at)!,
@@ -524,7 +545,10 @@ export function monitorInstallments(plan: UpOrder, f: Facts | undefined, now = D
     const state = (textOf(i['state']) ?? 'pending').toLowerCase();
     const upfront = i['upfront'] === true;
     const scheduled = textOf(i['scheduled_on']);
-    const placedMs = ms(i['created_at']) || (upfront ? ms(plan.created_at) : 0) || (scheduled ? Date.parse(`${scheduled}T00:00:00+05:30`) : ms(plan.created_at));
+    const realPlaced = ms(i['created_at']) || (upfront ? ms(plan.created_at) : 0);
+    const placedMs = realPlaced || (scheduled ? Date.parse(`${scheduled}T00:00:00+05:30`) : ms(plan.created_at));
+    // An instalment FP raised by itself has only its date: send that bare date, not a made-up midnight time.
+    const placedAt = !realPlaced && scheduled && /^\d{4}-\d{2}-\d{2}$/.test(scheduled) ? scheduled : new Date(placedMs).toISOString();
     const updatedMs = Math.max(placedMs, ...['submitted_at', 'confirmed_at', 'succeeded_at', 'failed_at', 'traded_on'].map((k) => ms(i[k])));
     const paymentStatus = upfront ? firstPayment(plan) : null;
     const kind = InstallmentKinds[planKind];
@@ -549,7 +573,7 @@ export function monitorInstallments(plan: UpOrder, f: Facts | undefined, now = D
       payment: paymentStatus ? { status: paymentStatus, at: null } : null,
       flag: flagFor({ kind, state, paymentStatus, updatedMs, placedMs, investorActs: upfront }, now),
       failureReason: textOf(i['failure_code']) ? FailureLabels[i['failure_code'] as string] ?? humanise(i['failure_code'] as string) : null,
-      placedAt: new Date(placedMs).toISOString(),
+      placedAt,
       updatedAt: new Date(updatedMs).toISOString(),
       completedAt: done ? iso(i['succeeded_at']) ?? iso(i['traded_on']) : null,
     };
@@ -659,8 +683,9 @@ export function investments(userId: number, orders: UpOrder[], plans: UpOrder[],
   const nextDates = active.map((p) => iso(p.next_debit ?? p.next_installment_date)).filter((d): d is string => !!d).sort();
   const nextDate = nextDates[0] ?? null;
   const onNext = active.filter((p) => iso(p.next_debit ?? p.next_installment_date) === nextDate);
-  const sum = (list: UpOrder[], kind: string) =>
-    list.filter((o) => o.kind === kind && o.state === 'successful').reduce((s, o) => s + Number(o.amount ?? 0), 0);
+  const rows = [...orders.map(toOrder), ...plans.flatMap(planInstallments)].sort((a, b) => b.placedAt.localeCompare(a.placedAt));
+  const rowSum = (kind: OrderKind) =>
+    rows.filter((r) => r.kind === kind && r.state === 'successful').reduce((s, r) => s + Number(r.processedAmount ?? r.amount ?? 0), 0);
   const current = port?.summary?.current ?? 0;
   const investedValue = port?.summary?.invested ?? 0;
   const asOf = (port?.holdings ?? []).map((h) => h.nav_date).filter((d): d is string => !!d).sort().at(-1) ?? null;
@@ -681,7 +706,7 @@ export function investments(userId: number, orders: UpOrder[], plans: UpOrder[],
     },
     summary: {
       activeSips: active.length,
-      sipMonthlyAmount: money0(active.reduce((s, p) => s + Number(p.amount ?? 0), 0)),
+      sipMonthlyAmount: money0(active.reduce((s, p) => s + monthlyAmount(p), 0)),
       activeSwps: plans.filter((p) => p.kind === 'swp' && planActive(p)).length,
       activeStps: plans.filter((p) => p.kind === 'stp' && planActive(p)).length,
       nextSip: nextDate ? { date: nextDate, amount: money0(onNext.reduce((s, p) => s + Number(p.amount ?? 0), 0)), count: onNext.length } : null,
@@ -701,15 +726,17 @@ export function investments(userId: number, orders: UpOrder[], plans: UpOrder[],
         units: null,
         // A SIP instalment debits through AutoPay: ready once the mandate is approved. Unknown without mandate data.
         mandateReady: p.kind === 'sip' && mandate !== undefined ? mandate?.status === 'APPROVED' : null,
-        paused: Boolean(p['pause']),
+        paused: pausedNow(p),
       })),
-    orders: [...orders.map(toOrder), ...plans.flatMap(planInstallments)].sort((a, b) => b.placedAt.localeCompare(a.placedAt)),
+    orders: rows,
+    // One-time orders and plan instalments, as the "Order outcomes" and "Money in and out" charts count them
+    // (PROD-ADM-006: the tiles counted one-time orders only, so "In progress" read 1 against the chart's 7).
     orderTotals: {
-      purchased: money0(sum(orders, 'purchase')),
-      redeemed: money0(sum(orders, 'redemption')),
-      switched: money0(sum(orders, 'switch')),
-      inFlight: orders.filter(inFlight).length,
-      failed: orders.filter((o) => o.state === 'failed').length,
+      purchased: money0(rowSum('PURCHASE')),
+      redeemed: money0(rowSum('REDEMPTION')),
+      switched: money0(rowSum('SWITCH')),
+      inFlight: rows.filter((r) => !TerminalStates.has(r.state)).length,
+      failed: rows.filter((r) => r.state === 'failed').length,
     },
     payments: paymentGroups(orders).map(toPayment).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
   };
@@ -792,8 +819,10 @@ export function investorDetail(resp: UpDetailResponse, port: UpPortfolio | null,
             readinessCode: null,
             readinessReason: null,
             pan: { status: checks['pan_verified'] ? 'verified' : 'failed', code: null },
-            name: { status: null, code: null },
-            dateOfBirth: { status: null, code: null },
+            // The PAN check confirms the name and date of birth against the KRA record; a verified PAN (or a KYC-compliant
+            // investor) passed both. Before that they are pending (PROD-ADM-007: both read "Pending" for everyone).
+            name: { status: checks['pan_verified'] || up.kyc_compliant ? 'verified' : null, code: null },
+            dateOfBirth: { status: checks['pan_verified'] || up.kyc_compliant ? 'verified' : null, code: null },
           }
         : null,
       // A fresh KYC (a PAN the KRA had no KYC for), as the app last read it from Cybrilla POA.
