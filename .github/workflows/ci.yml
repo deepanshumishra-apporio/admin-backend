@@ -2,10 +2,10 @@
 #
 #   push / PR to dev  -> checks (typecheck + tests against a throwaway Postgres)
 #   push to prod      -> checks, then deploy that commit to the AWS admin server (admin-api, rolls back by itself
-#                        if /health doesn't answer). Only Akash's pushes deploy: the job's guard refuses anyone else,
-#                        and AWS refuses them too (role risips-admin-deployer trusts only prod + actor akashatbest).
+#                        if /health doesn't answer). Only Akash's or Deepanshu's pushes deploy: the job's guard refuses
+#                        anyone else, and AWS refuses them too (role risips-admin-deployer trusts only prod + those two).
 #
-# Branch rule: Deepanshu works on dev; Akash reviews and merges dev into prod, which is the approval.
+# Branch rule: work on dev, merge dev into prod to deploy (Deepanshu may do it himself since 2026-12-01).
 name: CI / deploy
 
 on:
@@ -57,12 +57,12 @@ jobs:
       group: deploy-admin-api
       cancel-in-progress: false
     steps:
-      - name: Only Akash deploys
+      - name: Only Akash or Deepanshu deploy
         env:
           ACTOR: ${{ github.actor }}
         run: |
-          if [ "$ACTOR" != akashatbest ]; then
-            echo "::error::Only akashatbest deploys the admin. Push to dev; Akash merges dev into prod."
+          if [ "$ACTOR" != akashatbest ] && [ "$ACTOR" != deepanshumishra-apporio ]; then
+            echo "::error::Only akashatbest or deepanshumishra-apporio deploy the admin."
             exit 1
           fi
 
