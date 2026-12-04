@@ -245,7 +245,8 @@ export function toPlan(p: UpOrder, mandate: UpMandate | null = null) {
     units: unitsOf(p['plan_units']),
     frequency: p.frequency ?? 'monthly',
     installmentDay: num(p.installment_day),
-    state: p.state,
+    // paid, units not allotted yet (settledPlan): "Payment received", as the app says
+    state: p['allotment_pending'] === true ? 'payment_received' : p.state,
     startDate: iso(p.start_date),
     endDate: iso(p['end_date']),
     nextInstallmentDate: iso(p.next_debit ?? p.next_installment_date),

@@ -304,14 +304,17 @@ function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<
   return value;
 }
 
-/** FP purchase states an order only reaches once its money is in. FP never moves an order back out of them. */
-const PaidStates = new Set(['confirmed', 'submitted', 'successful', 'reversed']);
+/**
+ * FP purchase states an up-front SIP instalment only reaches once its money is in. Not `confirmed` or `submitted`: FP
+ * raises the up-front instalment already `submitted`, before the investor has paid, and it stays there until the
+ * checkout is paid (then allotted) or expires as fp_payment_url_unused.
+ */
+const PaidStates = new Set(['successful', 'reversed']);
 
 /**
- * Whether a SIP's up-front first payment came through, or null when the SIP had none. The instalment's own FP state
- * decides, because it only moves forward; the app's first_payment_received and first_payment_failed flags are not
- * stable (first_payment_received is cleared again once the instalment is allotted), so they only fill in while the
- * instalment still reads pending.
+ * Whether a SIP's up-front first payment came through, or null when the SIP had none. An allotted (or reversed)
+ * instalment was paid. Before that, only the app's first_payment_received says so: it comes from FP's payment status.
+ * The app clears that flag again once the instalment is allotted, which the instalment's state then covers.
  */
 export function firstPayment(plan: UpOrder): 'SUCCESS' | 'FAILED' | 'PENDING' | null {
   const received = plan['first_payment_received'] === true;
@@ -326,10 +329,11 @@ export function firstPayment(plan: UpOrder): 'SUCCESS' | 'FAILED' | 'PENDING' | 
 
 /**
  * The app keeps a SIP at `awaiting_payment` until its up-front instalment is allotted, a day or two after the investor
- * paid. Once the money is in, the SIP is running: show it active.
+ * paid. Once the money is in, the SIP is running: it counts as active, and `allotment_pending` marks it so the pages
+ * say "Payment received" until the units are allotted, the same words as the app.
  */
 export function settledPlan(o: UpOrder): UpOrder {
-  return o.state === 'awaiting_payment' && firstPayment(o) === 'SUCCESS' ? { ...o, state: 'active' } : o;
+  return o.state === 'awaiting_payment' && firstPayment(o) === 'SUCCESS' ? { ...o, state: 'active', allotment_pending: true } : o;
 }
 
 export type Lists = { investors: UpInvestor[]; orders: UpOrder[]; fetchedAt: string };

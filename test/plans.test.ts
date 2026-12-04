@@ -36,7 +36,9 @@ test("the up-front payment follows the instalment's own state, not the app's fla
   assert.equal(firstPayment(sip('submitted', { received: true })), 'SUCCESS');
   // The app clears first_payment_received once the instalment is allotted: still paid.
   assert.equal(firstPayment(sip('successful', { received: false }, 'active')), 'SUCCESS');
-  assert.equal(firstPayment(sip('confirmed', {})), 'SUCCESS');
+  // FP raises the up-front instalment already submitted, before the investor pays: not proof of payment.
+  assert.equal(firstPayment(sip('submitted', {})), 'PENDING');
+  assert.equal(firstPayment(sip('confirmed', {})), 'PENDING');
   assert.equal(firstPayment(sip('failed', { failed: true })), 'FAILED');
   assert.equal(firstPayment(sip('pending', { failed: true })), 'FAILED');
   // Paid, then the order failed at the fund house: the payment itself still went through.
@@ -44,11 +46,24 @@ test("the up-front payment follows the instalment's own state, not the app's fla
   assert.equal(firstPayment({ ...sip('pending', {}), installments: [] }), null);
 });
 
-test('a paid SIP shows active, an unpaid one keeps waiting', () => {
-  assert.equal(settledPlan(sip('submitted', { received: true })).state, 'active');
-  assert.equal(settledPlan(sip('submitted', { received: false })).state, 'active');
+test('a paid SIP runs as "Payment received" until allotted, an unpaid one keeps waiting', async () => {
+  const { toPlan } = await import('../src/map.ts');
+  const { sipStatusOf } = await import('../src/routes/sips.ts');
+  const paid = settledPlan(sip('submitted', { received: true }));
+  assert.equal(paid.state, 'active');
+  assert.equal(paid['allotment_pending'], true);
+  assert.equal(toPlan(paid).state, 'payment_received');
+  assert.equal(sipStatusOf(paid), 'PAYMENT_RECEIVED');
+  // submitted with no payment yet: the checkout was opened, not paid (it expires as fp_payment_url_unused)
+  const unpaid = settledPlan(sip('submitted', { received: false }));
+  assert.equal(unpaid.state, 'awaiting_payment');
+  assert.equal(sipStatusOf(unpaid), 'AWAITING_PAYMENT');
   assert.equal(settledPlan(sip('pending', {})).state, 'awaiting_payment');
   assert.equal(settledPlan(sip('failed', { failed: true }, 'failed')).state, 'failed');
+  // allotted: plain active, no marker
+  const allotted = settledPlan(sip('successful', {}, 'active'));
+  assert.equal(allotted['allotment_pending'], undefined);
+  assert.equal(toPlan(allotted).state, 'active');
 });
 
 test('the transactions row shows the up-front payment the same way', () => {
