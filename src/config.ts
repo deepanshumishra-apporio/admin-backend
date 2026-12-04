@@ -63,33 +63,17 @@ export const config = {
   orderGateway: env('ORDER_GATEWAY', 'ondc'),
 
   /**
-   * NSE Invest (NMF II), for onboarding HUFs. UAT unless NSE_BASE_URL says otherwise; the live account
-   * (www.nseinvest.com) is refused unless NSE_ALLOW_PROD=true. This machine's IP must be whitelisted by NSE.
+   * The NSE backend (repo NSE-BACKEND): everything with NSE Invest lives there, in its own service and database. This
+   * API passes the NSE screens on to it (nse-backend.ts). The key is the NSE backend's NSE_SERVICE_KEY; unset, the
+   * NSE screens answer "not configured".
    */
-  nse: {
-    baseUrl: env('NSE_BASE_URL', 'https://nseinvestuat.nseindia.com').replace(/\/+$/, ''),
-    memberCode: env('NSE_MEMBER_CODE', ''),
-    loginUserId: env('NSE_LOGIN_USER_ID', 'ADMIN'),
-    /** The "Member API Key" (…94BD…): the PBKDF2 passphrase. */
-    apiKeyMember: env('NSE_API_KEY_MEMBER', ''),
-    /** The "API Secret" (…94BE…): the value that gets encrypted. Swapping the two gives 403. */
-    apiSecretUser: env('NSE_API_SECRET_USER', ''),
-    allowProd: env('NSE_ALLOW_PROD', 'false') === 'true',
-    timeoutMs: Number(env('NSE_TIMEOUT_MS', '60000')),
-    /** FATCA UBO_CODE for the karta. Not in NSE's doc; C01 is NSE's own sample value. */
-    hufUboCode: env('NSE_HUF_UBO_CODE', 'C01'),
-    /** The distributor employee's EUIN (E + 6 digits) on orders and SIPs; blank sends euin_declaration N. */
-    euin: env('NSE_EUIN', ''),
-    subBrokerArn: env('NSE_SUB_BROKER_ARN', ''),
+  nseBackend: {
+    url: env('NSE_BACKEND_URL', 'http://127.0.0.1:3006/nse/v1').replace(/\/+$/, ''),
+    key: env('NSE_BACKEND_KEY', ''),
   },
-  /** A second staff member must approve a HUF before it is sent to NSE. Only turn off for a one-person test setup. */
-  hufSecondApprover: env('HUF_SECOND_APPROVER', 'true') !== 'false',
-  /** How often HUFs still waiting on NSE (bank check, registrars, the karta) are re-read. */
-  hufStatusIntervalMs: Number(env('HUF_STATUS_INTERVAL_MS', String(30 * 60_000))),
-  /** The first sync of HUFs registered on NSE directly reads NSE's client master from this date (yyyy-mm-dd). */
-  hufSyncFrom: env('HUF_SYNC_FROM', '2026-10-01'),
   /**
-   * 32 bytes, base64: encrypts what a HUF registration needs in full (PANs, bank account, dates of birth, address).
+   * 32 bytes, base64: encrypts staff authenticator secrets at rest. (Before the NSE backend existed it also sealed the
+   * HUFs' registration details; NSE-BACKEND's scripts/import-from-admin.ts reads those once, with this key, to move them.)
    * Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
    */
   get dataKey(): Buffer {
@@ -98,5 +82,3 @@ export const config = {
     return key;
   },
 };
-
-export const nseIsLive = (): boolean => /(^|\/\/)(www\.)?nseinvest\.com/i.test(config.nse.baseUrl);

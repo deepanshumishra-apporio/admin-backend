@@ -9,6 +9,8 @@ process.env['DB_SCHEMA'] = `admin_test_${randomBytes(4).toString('hex')}`;
 process.env['ADMIN_DATA_KEY'] = randomBytes(32).toString('base64');
 process.env['ADMIN_API_BASE_URL'] = 'http://app.fake.test/admin/v1';
 process.env['ADMIN_API_KEY'] = 'test-key-0123456789abcdef0123';
+// no NSE backend here: a laptop's .env may point at a running one, whose real clients would raise their own alerts
+process.env['NSE_BACKEND_KEY'] = '';
 
 const { closeDb, migrate, all, run } = await import('../src/db.ts');
 const { seedRoles } = await import('../src/auth.ts');

@@ -15,7 +15,7 @@ export const Permissions = [
   { key: 'announcements.manage', description: 'Write announcements and approve colleagues’ ones.' },
   { key: 'portfolios.manage', description: 'Curate model portfolios.' },
   { key: 'meetings.manage', description: 'Record review meetings with investors.' },
-  { key: 'hufs.manage', description: 'Onboard HUFs on NSE: prepare them, get the karta’s consent, approve a colleague’s.' },
+  { key: 'hufs.manage', description: 'Onboard investors, HUFs and companies on NSE: prepare them, send them to NSE, upload their signed forms.' },
   { key: 'staff.manage', description: 'Create staff accounts, reset passwords and 2FA, suspend people.' },
   { key: 'roles.manage', description: 'Create and change roles and what they allow.' },
 ] as const;

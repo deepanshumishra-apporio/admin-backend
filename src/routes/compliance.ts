@@ -6,6 +6,7 @@ import { all, nowIso, one, run, tx } from '../db.ts';
 import { HttpError, listParam, page, pageParams, uuidParam, type Ctx, type Router } from '../http.ts';
 import { snapshot, type Snapshot } from '../investors.ts';
 import { fatcaRejection, flagOf, isOrder, isPlan, ms, money0, supportInvestor, type Facts } from '../map.ts';
+import { nseBackend, nseBackendConfigured } from '../nse-backend.ts';
 import { notify } from '../notifications.ts';
 import { newId, uuidFor } from '../security.ts';
 import { investorDetail, mapLimit, upstream, type UpFreshness } from '../upstream.ts';
@@ -221,66 +222,23 @@ async function deepDetections(snap: Snapshot): Promise<Detection[]> {
   return found;
 }
 
-type HufScanRow = { id: string; huf_name: string; client_code: string; nse_status: string | null; documents: string | null; investments: string | null };
-type Registrar = { status: string; remark?: string | null };
-
-/** "03/11/2026", "2026-11-03" or "03-11-2026 10:15" as a time; NaN when it isn't a date. */
-const dateMs = (v: string | null | undefined) => {
-  const s = String(v ?? '').trim();
-  const dmy = s.match(/^(\d{2})[/-](\d{2})[/-](\d{4})/);
-  return Date.parse(dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}T00:00:00Z` : s);
-};
-
 /**
- * HUFs onboarded through this admin, from what NSE last told the HUF status and investments jobs: FATCA or the AOF
- * rejected by a registrar, the bank check failed, the AOF never sent, and the HUF's eNACH mandates. These live in
- * the admin database (the Admin API has no HUF fields yet), so every scan reads them; it's one query.
+ * Clients on NSE (individuals, HUFs, companies), as the NSE backend checks them from what NSE last told it: FATCA or
+ * the AOF rejected by a registrar, the bank check failed, no AOF (or eLog), and eNACH mandates. Same kinds and keys as
+ * before the NSE backend existed, so open alerts carry on. Null when the NSE backend can't be reached: then its alerts
+ * are left as they are, never taken as cleared.
  */
-export async function hufDetections(): Promise<Detection[]> {
-  const found: Detection[] = [];
-  const rows = await all<HufScanRow>("SELECT id, huf_name, client_code, nse_status, documents, investments FROM hufs WHERE status IN ('AWAITING_KARTA', 'ACTIVE')");
-  for (const h of rows) {
-    const nse = h.nse_status ? (JSON.parse(h.nse_status) as { bankStatus?: string | null; bankRemark?: string | null; fatca?: { cams: Registrar; kfin: Registrar } | null; aof?: { cams: Registrar; kfin: Registrar } | null }) : null;
-    const entity = { type: 'huf' as const, id: h.id };
-    const who = `${h.huf_name} (${h.client_code})`;
-    const rejected = (pair: { cams: Registrar; kfin: Registrar } | null | undefined) =>
-      ([['CAMS', pair?.cams], ['KFin', pair?.kfin]] as const).filter(([, r]) => r?.status === 'REJECTED').map(([name, r]) => `${name}${r?.remark ? `: "${r.remark}"` : ''}`);
-
-    const fatca = rejected(nse?.fatca);
-    if (fatca.length) {
-      const ubo = fatca.some((f) => /UBO/i.test(f)) ? ' Re-send FATCA with the karta as beneficial owner (ubo_appl Y).' : '';
-      found.push({ kind: 'FATCA_REJECTED', severity: 'HIGH', dedupeKey: `huf_fatca_rejected:${h.id}`, userExtId: null, entity,
-        title: `FATCA rejected for ${h.huf_name}`, detail: `${who}: rejected by ${fatca.join('; ')}. NSE refuses its orders until FATCA is accepted.${ubo}` });
-    }
-    const bank = nse?.bankStatus?.toUpperCase();
-    if (bank && bank !== 'ACTIVE' && bank !== 'PENDING') {
-      found.push({ kind: 'PAYOUT_BANK_UNVERIFIED', severity: 'HIGH', dedupeKey: `huf_bank:${h.id}`, userExtId: null, entity,
-        title: `NSE rejected ${h.huf_name}'s bank account`,
-        detail: `${who}: NSE's bank check came back "${nse!.bankStatus}"${nse!.bankRemark ? `: ${nse!.bankRemark}` : ''}. The account must be the HUF's own, in its name. Upload a cancelled cheque or fix it with a UCC modification.` });
-    }
-    const aofRejected = rejected(nse?.aof);
-    const aofAccepted = [nse?.aof?.cams?.status, nse?.aof?.kfin?.status].includes('ACCEPTED');
-    const aofUploaded = Boolean((h.documents ? (JSON.parse(h.documents) as Record<string, { ok?: boolean }>) : {})['AOF']?.ok) || Boolean(nse?.aof);
-    if (aofRejected.length && !aofAccepted) {
-      found.push({ kind: 'AOF_MISSING', severity: 'HIGH', dedupeKey: `huf_aof:${h.id}`, userExtId: null, entity,
-        title: `AOF rejected for ${h.huf_name}`, detail: `${who}: the signed account-opening form was rejected by ${aofRejected.join('; ')}. Upload a corrected one; NSE refuses orders without it.` });
-    } else if (!aofUploaded) {
-      found.push({ kind: 'AOF_MISSING', severity: 'MEDIUM', dedupeKey: `huf_aof:${h.id}`, userExtId: null, entity,
-        title: `No AOF sent for ${h.huf_name}`, detail: `${who}: NSE has no signed account-opening form for this HUF, so it can't invest. Upload the AOF signed by the karta.` });
-    }
-    const mandates = h.investments ? ((JSON.parse(h.investments) as { mandates?: { mandateId: string; status: string; amount: number | null; registeredOn: string | null; remark: string | null }[] }).mandates ?? []) : [];
-    for (const m of mandates) {
-      if (/REJECT|FAIL/.test(m.status)) {
-        found.push({ kind: 'MANDATE_REJECTED', severity: 'HIGH', dedupeKey: `huf_mandate:${m.mandateId}`, userExtId: null, entity,
-          title: `Mandate rejected for ${h.huf_name}`, detail: `${who}: mandate ${m.mandateId} (up to ₹${money0(m.amount ?? 0)}) was ${m.status.toLowerCase()}${m.remark ? `: ${m.remark}` : ''}. Its SIPs can't debit; register another.` });
-      } else if (!/APPROVED|CANCEL/.test(m.status) && Date.now() - dateMs(m.registeredOn) > 3 * DayMs) {
-        found.push({ kind: 'MANDATE_PENDING', severity: 'MEDIUM', dedupeKey: `huf_mandate:${m.mandateId}`, userExtId: null, entity,
-          title: `Mandate not approved for ${h.huf_name}`, detail: `${who}: mandate ${m.mandateId} has waited over 3 days ("${m.status}"). The karta has to approve it with their bank on NSE's link.` });
-      }
-    }
+export async function nseDetections(): Promise<Detection[] | null> {
+  if (!nseBackendConfigured()) return [];
+  try {
+    return await nseBackend<Detection[]>('/compliance');
+  } catch (error) {
+    console.error('[compliance] NSE backend:', (error as Error).message);
+    return null;
   }
-  return found;
 }
+/** The NSE backend's alerts: kept open while it can't be read. */
+const NseKey = /^huf_/;
 
 /**
  * The app's background jobs, from its /summary: a job with no success in three of its intervals means the data the
@@ -320,7 +278,8 @@ export async function scan(deepRequested: boolean) {
     const deep = deepRequested || Date.now() - lastDeepAt > DeepEveryMs;
     const snap = await snapshot(SystemActor, { fresh: true });
     const freshness = await upstream<{ freshness?: UpFreshness }>('/summary', SystemActor).then((s) => s.freshness).catch(() => undefined);
-    const detections = [...lightDetections(snap), ...(await hufDetections()), ...monitoringDetections(freshness), ...(deep ? await deepDetections(snap) : [])];
+    const nse = await nseDetections();
+    const detections = [...lightDetections(snap), ...(nse ?? []), ...monitoringDetections(freshness), ...(deep ? await deepDetections(snap) : [])];
     const at = nowIso();
     const unique = [...new Map(detections.map((d) => [d.dedupeKey, d])).values()];
     const fingerprint = JSON.stringify(unique.map((d) => [d.dedupeKey, d.severity, d.title, d.detail]).sort());
@@ -355,7 +314,7 @@ export async function scan(deepRequested: boolean) {
       }
       const open = await q.all<{ id: string; kind: Kind; dedupe_key: string }>("SELECT id, kind, dedupe_key FROM alerts WHERE status IN ('OPEN', 'ACKNOWLEDGED')");
       for (const alert of open) {
-        if (seen.has(alert.dedupe_key) || (!deep && DeepKinds.has(alert.kind))) continue;
+        if (seen.has(alert.dedupe_key) || (!deep && DeepKinds.has(alert.kind)) || (nse === null && NseKey.test(alert.dedupe_key))) continue;
         await q.run("UPDATE alerts SET status = 'RESOLVED', resolved_at = ?, auto_resolved = 1, resolution = 'The condition cleared by itself.' WHERE id = ?", at, alert.id);
         await q.run("INSERT INTO alert_events (id, alert_id, type, note, created_at) VALUES (?, ?, 'AUTO_RESOLVED', 'The condition cleared by itself.', ?)", newId(), alert.id, at);
         autoResolved++;

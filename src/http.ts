@@ -92,13 +92,19 @@ export class Router {
   patch = (pattern: string, ...handlers: Handler[]) => this.add('PATCH', pattern, ...handlers);
   delete = (pattern: string, ...handlers: Handler[]) => this.add('DELETE', pattern, ...handlers);
 
+  /**
+   * A pattern ending in `/*` matches that prefix and anything below it (`/hufs/*` takes `/hufs/1/refresh`); the rest is
+   * in params['*']. Used to pass whole areas on to another service (nse-backend.ts).
+   */
   match(method: string, path: string): { handlers: Handler[]; params: Record<string, string> } | 'method' | null {
     const parts = path.split('/').filter(Boolean);
     let pathMatched = false;
     for (const route of this.routes) {
-      if (route.parts.length !== parts.length) continue;
-      const params: Record<string, string> = {};
-      const ok = route.parts.every((part, i) => {
+      const wild = route.parts.at(-1) === '*';
+      const fixed = wild ? route.parts.slice(0, -1) : route.parts;
+      if (wild ? parts.length <= fixed.length : route.parts.length !== parts.length) continue;
+      const params: Record<string, string> = wild ? { '*': parts.slice(fixed.length).join('/') } : {};
+      const ok = fixed.every((part, i) => {
         if (part.startsWith(':')) {
           params[part.slice(1)] = decodeURIComponent(parts[i]!);
           return true;

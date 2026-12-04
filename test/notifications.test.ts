@@ -1,5 +1,5 @@
-// The staff inbox: who sees which notification, each event once, read and unread, and the HUF changes that raise
-// them. Uses DATABASE_URL in a throwaway schema.
+// The staff inbox: who sees which notification, each event once, read and unread. (The NSE clients' notices are raised
+// by the NSE backend and filed here by the notice feed: test/nse-backend.test.ts.) Uses DATABASE_URL in a throwaway schema.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -8,11 +8,11 @@ import { after, before, test } from 'node:test';
 process.env['DB_SCHEMA'] = `admin_test_${randomBytes(4).toString('hex')}`;
 process.env['ADMIN_DATA_KEY'] = randomBytes(32).toString('base64');
 
-const { closeDb, migrate, run, all } = await import('../src/db.ts');
+const { closeDb, migrate, run } = await import('../src/db.ts');
 const { seedRoles } = await import('../src/auth.ts');
 const { handle, Router } = await import('../src/http.ts');
 const { newToken, tokenId, newId } = await import('../src/security.ts');
-const { notify, notificationRoutes, hufInvestmentNotices, hufFatcaNotice, hufEventNotice } = await import('../src/notifications.ts');
+const { notify, notificationRoutes } = await import('../src/notifications.ts');
 
 let server: Server;
 let base = '';
@@ -74,67 +74,4 @@ test('a notice reaches the permission it names, or the one person; each event on
   assert.equal((await call('ops', 'GET', '/notifications')).json.data.items[0].read, false);
   await call('support', 'POST', '/notifications/read-all');
   assert.equal((await call('support', 'GET', '/notifications')).json.data.unread, 0);
-});
-
-test('HUF changes: events, a FATCA rejection, units allotted, a SIP live, a mandate decided', async () => {
-  const hufId = newId();
-  const now = new Date().toISOString();
-  await run(`INSERT INTO hufs (id, client_code, huf_name, pan_masked, pan_hash, karta_name, details, status, steps, created_at, updated_at)
-    VALUES (?, 'RSPH000009', 'SHARMA HUF', 'x', 'x', 'K', 'x', 'AWAITING_KARTA', '{}', ?, ?)`, hufId, now, now);
-  const h = { id: hufId, huf_name: 'SHARMA HUF', client_code: 'RSPH000009' };
-
-  await hufEventNotice('ev1', hufId, 'NSE_FAILED', 'FATCA: invalid UBO');
-  await hufEventNotice('ev2', hufId, 'EDITED', null);
-  await hufFatcaNotice(h, { kfin: { status: 'PENDING' } }, { kfin: { status: 'REJECTED', remark: 'MISSING UBO_EXCH' } });
-  await hufFatcaNotice(h, { kfin: { status: 'REJECTED' } }, { kfin: { status: 'REJECTED', remark: 'MISSING UBO_EXCH' } });
-
-  const before = { allotments: [], sips: [{ registrationNo: 'S1', status: 'PENDING', schemeName: 'NIFTY', amount: 500 }], mandates: [{ mandateId: 'M1', status: 'PENDING', amount: 100000, remark: null }] };
-  const later = {
-    allotments: [{ orderId: 'O1', schemeName: 'NIFTY', amount: 5000, units: 130.9 }],
-    sips: [{ registrationNo: 'S1', status: 'ACTIVE', schemeName: 'NIFTY', amount: 500 }],
-    mandates: [{ mandateId: 'M1', status: 'APPROVED', amount: 100000, remark: null }, { mandateId: 'M2', status: 'REJECTED', amount: 50000, remark: 'Account closed' }],
-  };
-  await hufInvestmentNotices(h, null, later);
-  assert.equal((await all("SELECT 1 FROM notifications WHERE key LIKE ?", `huf:${hufId}:allotted%`)).length, 0, 'the first read is history, not news');
-  await hufInvestmentNotices(h, before, later);
-  await hufInvestmentNotices(h, later, later);
-
-  const titles = (await call('ops', 'GET', '/notifications')).json.data.items.map((i: any) => i.title).filter((t: string) => t.includes('SHARMA'));
-  assert.deepEqual(titles.sort(), [
-    'KFin rejected SHARMA HUF\'s FATCA',
-    'Mandate approved for SHARMA HUF',
-    'Mandate rejected for SHARMA HUF',
-    'NSE refused SHARMA HUF',
-    'SIP live for SHARMA HUF',
-    'Units allotted for SHARMA HUF',
-  ]);
-});
-
-test('compliance: HUFs onboarded here are checked for FATCA, bank, AOF and mandates', async () => {
-  const { hufDetections } = await import('../src/routes/compliance.ts');
-  const now = new Date().toISOString();
-  const add = async (code: string, nse: unknown, extra: { documents?: unknown; investments?: unknown; status?: string } = {}) => {
-    const id = newId();
-    await run(`INSERT INTO hufs (id, client_code, huf_name, pan_masked, pan_hash, karta_name, details, status, steps, nse_status, documents, investments, created_at, updated_at)
-      VALUES (?, ?, ?, 'x', ?, 'K', 'x', ?, '{}', ?, ?, ?, ?, ?)`, id, code, `${code} HUF`, `h${code}`, extra.status ?? 'ACTIVE', JSON.stringify(nse),
-      extra.documents ? JSON.stringify(extra.documents) : null, extra.investments ? JSON.stringify(extra.investments) : null, now, now);
-    return id;
-  };
-  const accepted = { cams: { status: 'ACCEPTED' }, kfin: { status: 'ACCEPTED' } };
-  const clean = await add('RSPH000101', { bankStatus: 'ACTIVE', fatca: accepted, aof: accepted });
-  const bad = await add('RSPH000102', { bankStatus: 'REJECTED', bankRemark: 'NAME MISMATCH', fatca: { cams: { status: 'ACCEPTED' }, kfin: { status: 'REJECTED', remark: 'MISSING/INVALID UBO_EXCH' } }, aof: null }, {
-    investments: { mandates: [
-      { mandateId: 'M1', status: 'REJECTED', amount: 100000, registeredOn: '01/11/2026', remark: 'Account closed' },
-      { mandateId: 'M2', status: 'PENDING', amount: 50000, registeredOn: '01/01/2026', remark: null },
-      { mandateId: 'M3', status: 'APPROVED', amount: 50000, registeredOn: '01/01/2026', remark: null },
-    ] },
-  });
-  await add('RSPH000103', { bankStatus: 'REJECTED' }, { status: 'DRAFT' });
-
-  const found = await hufDetections();
-  assert.equal(found.filter((d) => d.entity?.id === clean).length, 0, 'a HUF NSE has accepted raises nothing');
-  assert.ok(!found.some((d) => d.detail.includes('RSPH000103')), 'a draft is not on NSE yet');
-  const mine = found.filter((d) => d.entity?.id === bad).map((d) => [d.kind, d.severity]).sort();
-  assert.deepEqual(mine, [['AOF_MISSING', 'MEDIUM'], ['FATCA_REJECTED', 'HIGH'], ['MANDATE_PENDING', 'MEDIUM'], ['MANDATE_REJECTED', 'HIGH'], ['PAYOUT_BANK_UNVERIFIED', 'HIGH']]);
-  assert.match(found.find((d) => d.kind === 'FATCA_REJECTED')!.detail, /karta as beneficial owner/);
 });

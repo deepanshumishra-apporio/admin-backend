@@ -5,6 +5,7 @@ import { audit, authenticate, staffNames } from './auth.ts';
 import { all, nowIso, one, run } from './db.ts';
 import { HttpError, uuidParam, type Router } from './http.ts';
 import { iso } from './map.ts';
+import { nseBackend, nseBackendConfigured } from './nse-backend.ts';
 import { newId } from './security.ts';
 import { lists } from './upstream.ts';
 
@@ -38,76 +39,40 @@ export async function notify(n: Notice): Promise<void> {
   }
 }
 
-// --- HUFs ---------------------------------------------------------------------------------------------------
+// --- NSE clients -----------------------------------------------------------------------------------------------
+// The NSE backend raises its own notices (a client active, NSE refusing something, units allotted, a mandate decided,
+// a karta waiting) in its outbox; this feed files them here, in order, once each (same keys as before the move).
 
-type HufRef = { id: string; huf_name: string; client_code: string };
+type NseNotice = { seq: number; key: string; kind: NotificationKind; severity: NotificationSeverity; title: string; detail: string; href: string; permission: string | null };
 
-const hufNotices: Record<string, (h: HufRef, note: string | null) => Omit<Notice, 'key' | 'kind' | 'permission' | 'href'> | null> = {
-  CONSENT_GIVEN: (h) => ({ severity: 'MEDIUM', title: `Karta gave consent: ${h.huf_name}`, detail: `${h.client_code} is ready for a second person to approve and send to NSE.` }),
-  NSE_FAILED: (h, note) => ({ severity: 'HIGH', title: `NSE refused ${h.huf_name}`, detail: note ?? 'The registration failed on NSE. Open the HUF to see why and try again.' }),
-  ACTIVE: (h) => ({ severity: 'LOW', title: `${h.huf_name} is active on NSE`, detail: `${h.client_code} can invest now.` }),
-  IMPORTED: (h) => ({ severity: 'LOW', title: `HUF synced from NSE: ${h.huf_name}`, detail: `${h.client_code} was registered on NSE directly and is now in the admin.` }),
-  PURCHASE_FAILED: (h, note) => ({ severity: 'HIGH', title: `NSE refused an order for ${h.huf_name}`, detail: note ?? 'The purchase was refused.' }),
-  SIP_FAILED: (h, note) => ({ severity: 'HIGH', title: `NSE refused a SIP for ${h.huf_name}`, detail: note ?? 'The SIP was refused.' }),
-  MANDATE_FAILED: (h, note) => ({ severity: 'HIGH', title: `NSE refused a mandate for ${h.huf_name}`, detail: note ?? 'The mandate was refused.' }),
-};
-
-/** A HUF event worth telling the HUF team about. Each event happens once, so its key is the event's own id. */
-export async function hufEventNotice(eventId: string, hufId: string, type: string, note: string | null): Promise<void> {
-  const make = hufNotices[type];
-  if (!make) return;
-  const h = await one<HufRef>('SELECT id, huf_name, client_code FROM hufs WHERE id = ?', hufId);
-  const n = h && make(h, note);
-  if (!n) return;
-  await notify({ ...n, key: `huf-event:${eventId}`, kind: 'HUF', permission: 'hufs.manage', href: `/onboarding/hufs/${hufId}` });
-}
-
-type FatcaRegistrars = { cams?: { status?: string; remark?: string | null }; kfin?: { status?: string; remark?: string | null } } | null | undefined;
-
-/** A registrar newly rejecting a HUF's FATCA, seen on a status refresh. */
-export async function hufFatcaNotice(h: HufRef, before: FatcaRegistrars, after: FatcaRegistrars): Promise<void> {
-  for (const [key, name] of [['cams', 'CAMS'], ['kfin', 'KFin']] as const) {
-    const now = after?.[key];
-    if (now?.status !== 'REJECTED' || before?.[key]?.status === 'REJECTED') continue;
-    await notify({
-      key: `huf:${h.id}:fatca-rejected:${key}:${now.remark ?? ''}`, kind: 'HUF', severity: 'HIGH', permission: 'hufs.manage', href: `/onboarding/hufs/${h.id}`,
-      title: `${name} rejected ${h.huf_name}'s FATCA`, detail: `${h.client_code}: ${now.remark ?? 'no reason given'}. Orders fail until FATCA is accepted.`,
-    });
-  }
-}
-
-type InvestmentsLike = {
-  allotments: { orderId: string; schemeName: string; amount: number | null; units: number }[];
-  sips: { registrationNo: string; status: string; schemeName: string; amount: number | null }[];
-  mandates: { mandateId: string; status: string; amount: number | null; remark: string | null }[];
-};
-
-const rupees = (n: number | null) => (n === null ? '' : `₹${n.toLocaleString('en-IN')}`);
-
-/** What changed on NSE between two reads of a HUF's investments: units allotted, SIPs gone live, mandates decided. */
-export async function hufInvestmentNotices(h: HufRef, before: InvestmentsLike | null, after: InvestmentsLike): Promise<void> {
-  // The first read finds history, not news.
-  if (!before) return;
-  const base = { kind: 'HUF' as const, permission: 'hufs.manage', href: `/onboarding/hufs/${h.id}?tab=transactions` };
-  const allotted = new Set(before.allotments.map((a) => a.orderId));
-  for (const a of after.allotments) {
-    if (allotted.has(a.orderId)) continue;
-    await notify({ ...base, key: `huf:${h.id}:allotted:${a.orderId}`, severity: 'LOW', title: `Units allotted for ${h.huf_name}`, detail: `${a.schemeName}: ${a.units} units for ${rupees(a.amount)} (order ${a.orderId}).` });
-  }
-  const sipWas = new Map(before.sips.map((s) => [s.registrationNo, s.status]));
-  for (const s of after.sips) {
-    if (!/ACTIVE|LIVE/.test(s.status) || /ACTIVE|LIVE/.test(sipWas.get(s.registrationNo) ?? '')) continue;
-    await notify({ ...base, key: `huf:${h.id}:sip-live:${s.registrationNo}`, severity: 'LOW', title: `SIP live for ${h.huf_name}`, detail: `${s.schemeName}: ${rupees(s.amount)} a month (${s.registrationNo}).` });
-  }
-  const mandateWas = new Map(before.mandates.map((m) => [m.mandateId, m.status]));
-  for (const m of after.mandates) {
-    if (mandateWas.get(m.mandateId) === m.status) continue;
-    if (m.status === 'APPROVED') {
-      await notify({ ...base, key: `huf:${h.id}:mandate:${m.mandateId}:approved`, kind: 'Mandate', severity: 'MEDIUM', title: `Mandate approved for ${h.huf_name}`, detail: `Mandate ${m.mandateId} (up to ${rupees(m.amount)}) is approved by the bank. SIPs can use it now.` });
-    } else if (/REJECT|FAIL|CANCEL/.test(m.status)) {
-      await notify({ ...base, key: `huf:${h.id}:mandate:${m.mandateId}:${m.status}`, kind: 'Mandate', severity: 'HIGH', title: `Mandate ${m.status.toLowerCase()} for ${h.huf_name}`, detail: `Mandate ${m.mandateId}${m.remark ? `: ${m.remark}` : ''}. Register another for the HUF's SIPs.` });
+/** Reads the NSE backend's notices after the last one filed. Returns how many were new. */
+export async function pullNseNotices(): Promise<number> {
+  if (!nseBackendConfigured()) return 0;
+  const last = Number((await one<{ last_result: string }>("SELECT last_result FROM jobs WHERE name = 'nse-notices'"))?.last_result ?? 0) || 0;
+  let after = last;
+  let filed = 0;
+  for (;;) {
+    const page = await nseBackend<{ items: NseNotice[]; next: number }>(`/notices?after=${after}&limit=200`);
+    for (const n of page.items) {
+      await notify({ key: n.key, kind: (NotificationKinds as readonly string[]).includes(n.kind) ? n.kind : 'HUF', severity: n.severity, title: n.title, detail: n.detail, href: n.href, permission: n.permission ?? 'hufs.manage' });
+      filed++;
     }
+    after = page.next;
+    if (page.items.length < 200) break;
   }
+  if (after !== last) {
+    await run("INSERT INTO jobs (name, last_run_at, last_result) VALUES ('nse-notices', ?, ?) ON CONFLICT (name) DO UPDATE SET last_run_at = excluded.last_run_at, last_result = excluded.last_result",
+      nowIso(), String(after));
+  }
+  return filed;
+}
+
+/** Every minute: the NSE backend's new notices. Nothing is read when it isn't configured. */
+export function startNoticeFeed(): void {
+  if (!nseBackendConfigured()) return;
+  const go = () => void pullNseNotices().catch((error) => console.error('[notifications] NSE notices:', (error as Error).message));
+  setTimeout(go, 30_000).unref();
+  setInterval(go, 60_000).unref();
 }
 
 // --- checks that run on a clock --------------------------------------------------------------------------------
@@ -128,21 +93,6 @@ async function ticketsDueSoon(): Promise<void> {
     await notify({
       key: `ticket:${t.id}:due:${t.sla_due_at}`, kind: 'Support', severity: 'MEDIUM', permission: null, staffId: t.assignee_id, href: `/support/${t.id}`,
       title: `Ticket #${t.seq} is due in ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 60)} h`}`, detail: t.subject,
-    });
-  }
-}
-
-/** HUFs whose karta hasn't acted on NSE's link for three days. */
-async function hufsWaiting(): Promise<void> {
-  const cut = new Date(Date.now() - 3 * DayMs).toISOString();
-  const rows = await all<HufRef & { since: string }>(
-    "SELECT id, huf_name, client_code, COALESCE(approved_at, created_at) AS since FROM hufs WHERE status = 'AWAITING_KARTA' AND COALESCE(approved_at, created_at) < ?", cut,
-  );
-  for (const h of rows) {
-    const days = Math.floor((Date.now() - Date.parse(h.since)) / DayMs);
-    await notify({
-      key: `huf:${h.id}:waiting`, kind: 'HUF', severity: 'MEDIUM', permission: 'hufs.manage', href: `/onboarding/hufs/${h.id}`,
-      title: `${h.huf_name} has waited ${days} days on the karta`, detail: `${h.client_code}: the karta hasn't authorised the account on NSE yet. Resend NSE's link or call them.`,
     });
   }
 }
@@ -173,10 +123,10 @@ async function dailyDigest(): Promise<void> {
   }
 }
 
-/** Every 10 minutes: tickets coming due and HUFs waiting; the daily digest once a day after 9 AM IST. */
+/** Every 10 minutes: tickets coming due; the daily digest once a day after 9 AM IST. (NSE clients: startNoticeFeed.) */
 export function startNotificationLoop(): void {
   const tick = async () => {
-    for (const [name, check] of [['tickets', ticketsDueSoon], ['hufs', hufsWaiting], ['digest', dailyDigest]] as const) {
+    for (const [name, check] of [['tickets', ticketsDueSoon], ['digest', dailyDigest]] as const) {
       await check().catch((error) => console.error(`[notifications] ${name} check failed:`, (error as Error).message));
     }
   };

@@ -3,6 +3,7 @@ import { actorOf, audit, authenticate, need } from '../auth.ts';
 import { all } from '../db.ts';
 import { Csv, HttpError, listParam, page, pageParams, toCsv, uuidParam, type Router } from '../http.ts';
 import { investorExtId, snapshot, type Snapshot } from '../investors.ts';
+import { nseBackend, nseBackendConfigured } from '../nse-backend.ts';
 import {
   AccountTypeLabels,
   AccountTypes,
@@ -206,7 +207,10 @@ async function overview(snap: Snapshot, ctx: Ctx) {
   }
   const classified = AssetClasses.reduce((s, k) => s + byClass[k], 0);
 
-  const hufRows = await all<{ n: number }>("SELECT COUNT(*) AS n FROM hufs WHERE client_code LIKE 'RSPH%'");
+  // HUFs on NSE (RSPH codes), from the NSE backend; a dashboard card mustn't fail when it can't be reached.
+  const nseHufs = nseBackendConfigured()
+    ? await nseBackend<{ hufs: { rsphCodes: number } }>('/summary').then((x) => x.hufs.rsphCodes).catch(() => 0)
+    : 0;
 
   // SIPs: started in each month, and running at its end (registered by then and not yet cancelled or finished).
   const sips = snap.orders.filter((o) => o.kind === 'sip' && o.state !== 'failed' && o.state !== 'created');
@@ -268,7 +272,7 @@ async function overview(snap: Snapshot, ctx: Ctx) {
       newLast30Days: f.filter((x) => ms(x.up.signed_up_at) >= monthAgo).length,
       pendingKyc: f.filter((x) => x.kycStatus === 'NOT_STARTED' || x.kycStatus === 'IN_PROGRESS').length,
       kycRejections: f.filter((x) => x.kycStatus === 'FAILED' || x.kycStatus === 'EXPIRED' || x.kycStatus === 'PAN_CHECK_FAILED').length,
-      families: f.filter((x) => x.accountType === 'HUF').length + Number(hufRows[0]?.n ?? 0),
+      families: f.filter((x) => x.accountType === 'HUF').length + nseHufs,
       elssInvestors: f.filter((x) => breakdowns.get(x.up.id)?.elss).length,
       active: f.filter(active).length,
       inactive: f.filter((x) => !active(x)).length,

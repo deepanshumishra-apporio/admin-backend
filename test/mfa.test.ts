@@ -32,12 +32,15 @@ async function call(method: string, path: string, body?: unknown, token?: string
   return { status: res.status, json: res.status === 204 ? null : ((await res.json()) as any) };
 }
 
-/** The authenticator app's code for a base32 secret, `steps` periods from now (RFC 6238, computed independently). */
-function appCode(secret: string, steps = 0): string {
+/**
+ * The authenticator app's code for a base32 secret, `steps` periods from now (RFC 6238, computed independently).
+ * Pass `at` (a 30-second step number) to pin "now", so a check can't drift into the next window mid-test.
+ */
+function appCode(secret: string, steps = 0, at = Math.floor(Date.now() / 30_000)): string {
   const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
   const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
   const message = Buffer.alloc(8);
-  message.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + steps));
+  message.writeBigUInt64BE(BigInt(at + steps));
   const digest = createHmac('sha1', key).update(message).digest();
   const offset = digest[digest.length - 1]! & 0x0f;
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
@@ -111,7 +114,7 @@ test('later sign-ins: the same app code works only once; a recovery code works o
   // depend on a 30-second boundary falling mid-test.
   const step = Math.floor(Date.now() / 30_000);
   await run("UPDATE staff SET mfa_last_counter = ? WHERE id = '0e6c1d8e-5f2a-4c3b-9a7d-111111111111'", step + 1);
-  let r = await call('POST', '/sessions/mfa/verify', { code: appCode(secret, 1) }, s.accessToken);
+  let r = await call('POST', '/sessions/mfa/verify', { code: appCode(secret, 1, step) }, s.accessToken);
   assert.equal(r.status, 400);
   assert.match(r.json.error.message, /already been used/);
   await run("UPDATE staff SET mfa_last_counter = ? WHERE id = '0e6c1d8e-5f2a-4c3b-9a7d-111111111111'", step - 2);
@@ -142,10 +145,12 @@ test('new recovery codes need the current app code and replace the old ones; an 
   assert.equal((await call('POST', '/me/recovery-codes', { code: '12345' }, s.accessToken)).status, 400);
   // (the earlier sign-in used the next step's code; start this check from a clean slate, whatever the clock did)
   await run("UPDATE staff SET mfa_last_counter = NULL WHERE id = '0e6c1d8e-5f2a-4c3b-9a7d-111111111111'");
-  r = await call('POST', '/me/recovery-codes', { code: appCode(secret) }, s.accessToken);
+  // One code, sent twice: computing it again could land in the next 30-second window and be a new, valid code.
+  const current = appCode(secret);
+  r = await call('POST', '/me/recovery-codes', { code: current }, s.accessToken);
   assert.equal(r.status, 200, JSON.stringify(r.json));
   // the same code can't make another set
-  assert.equal((await call('POST', '/me/recovery-codes', { code: appCode(secret) }, s.accessToken)).status, 400);
+  assert.equal((await call('POST', '/me/recovery-codes', { code: current }, s.accessToken)).status, 400);
   const fresh = r.json.data.recoveryCodes as string[];
   assert.equal(fresh.length, 10);
   assert.equal((await call('GET', '/me', undefined, s.accessToken)).json.data.mfa.recoveryCodesLeft, 10);

@@ -1,4 +1,6 @@
 // The admin API the admin-risips dashboard calls: http://HOST:PORT/api/v1/admin/...
+// App investors (Fintech Primitives) come from the app backend's Admin API (upstream.ts); everything on NSE Invest is the
+// NSE backend's (repo NSE-BACKEND), which this API passes the NSE screens on to (nse-backend.ts).
 import { createServer } from 'node:http';
 
 import { seedRoles } from './auth.ts';
@@ -7,11 +9,11 @@ import { closeDb, migrate } from './db.ts';
 import { handle, Router } from './http.ts';
 import { announcementRoutes } from './routes/announcements.ts';
 import { complianceRoutes, startComplianceLoop } from './routes/compliance.ts';
-import { hufInvestRoutes, startInvestmentLoop } from './routes/huf-invest.ts';
-import { hufRoutes, startHufStatusLoop } from './routes/hufs.ts';
 import { investorRoutes } from './routes/investors.ts';
-import { notificationRoutes, startNotificationLoop } from './notifications.ts';
+import { investorBookRoutes } from './routes/investor-book.ts';
+import { notificationRoutes, startNoticeFeed, startNotificationLoop } from './notifications.ts';
 import { meetingRoutes } from './routes/meetings.ts';
+import { nseBackendConfigured, nseRoutes } from './nse-backend.ts';
 import { startFundReturnsLoop } from './fund-returns.ts';
 import { fundReturnsReportRoutes } from './routes/fund-returns-report.ts';
 import { reportRoutes } from './routes/reports.ts';
@@ -33,6 +35,8 @@ await seedRoles();
 const router = new Router();
 sessionRoutes(router);
 staffRoutes(router);
+// Before investorRoutes: its /investors/:userId would otherwise take /investors/book.
+investorBookRoutes(router);
 investorRoutes(router);
 transactionRoutes(router);
 sipRoutes(router);
@@ -45,21 +49,20 @@ supportRoutes(router);
 announcementRoutes(router);
 meetingRoutes(router);
 notificationRoutes(router);
-// Before hufRoutes: its /hufs/:id would otherwise take /hufs/schemes.
-hufInvestRoutes(router);
-hufRoutes(router);
+// /hufs/..., /individuals/..., /public/huf-consent/...: passed on to the NSE backend.
+nseRoutes(router);
 
 const server = createServer((req, res) => void handle(router, '/api/v1/admin', req, res));
 server.listen(config.port, config.host, () => {
   console.log(`[admin-api] listening on http://${config.host}:${config.port}/api/v1/admin (Admin API: ${config.upstreamUrl}, schema: ${config.dbSchema})`);
+  console.log(`[admin-api] NSE backend: ${nseBackendConfigured() ? config.nseBackend.url : 'not configured (NSE_BACKEND_KEY)'}`);
   if (!config.mfaEnabled) console.log('[admin-api] staff MFA is off (STAFF_MFA_ENABLED=false)');
 });
 
 startValuationLoop();
 startComplianceLoop();
-startHufStatusLoop();
-startInvestmentLoop();
 startNotificationLoop();
+startNoticeFeed();
 startFundReturnsLoop();
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
