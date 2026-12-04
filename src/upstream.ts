@@ -87,6 +87,8 @@ export type UpInvestorDetail = UpInvestor & {
   address?: { line1?: string; line2?: string; pincode?: string; city?: string; state?: string } | null;
   aadhaar_masked?: string | null;
   bank?: { account_masked: string; ifsc: string; bank_name: string | null; branch?: string | null; verified: boolean } | null;
+  /** Every account on the investor's FP profile (`bank` is the onboarding one); removed ones carry removed_at. */
+  banks?: UpBank[];
   nominee?: Record<string, unknown> | null;
   nominee_opted_out?: boolean;
   checks?: Record<string, unknown>;
@@ -95,13 +97,24 @@ export type UpInvestorDetail = UpInvestor & {
   nse?: UpNse | null;
   /** The AutoPay mandate as the app last read it from FP. Absent from an older app backend. */
   mandate?: UpMandate | null;
+  /** Every AutoPay on every account, read from FP. Absent from an older app backend (then `mandate` alone). */
+  mandates?: UpMandate[];
   /** A fresh KYC (a PAN the KRA had no KYC for). Absent from an older app backend. */
   kyc?: UpKyc;
+};
+
+export type UpBank = {
+  /** FP's old_id: a mandate's bank_account_id. Absent from an older app backend. */
+  id?: number | null;
+  account_masked: string | null; ifsc: string | null; bank_name: string | null; branch: string | null;
+  verified: boolean; primary: boolean; added_at: string | null; removed_at: string | null;
 };
 
 export type UpMandate = {
   id: string; status: string | null; type: string | null; limit: number | null; umrn_masked: string | null;
   valid_from: string | null; valid_to: string | null; created_at: string | null;
+  /** In `mandates` only: the account it debits (UpBank.id). */
+  bank_account_id?: number | null;
 };
 
 export type UpKyc = {

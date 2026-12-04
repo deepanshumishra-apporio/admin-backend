@@ -196,3 +196,26 @@ test('dashboard asset classes: by AMFI category, index funds by what they track,
   assert.ok(isElss(f('Equity', '', 'Axis ELSS Tax Saver Fund')));
   assert.ok(!isElss(f('Equity', 'Flexi Cap')));
 });
+
+test('the record lists every linked bank account (primary first, removed ones left out) and every AutoPay', () => {
+  const investor = { id: 14, name: 'Two Banks', email: 't@x.in', mobile: '9', stage: 'active', kyc_compliant: true, pan_masked: '******123A',
+    signed_up_at: '2026-10-01 06:10:00', onboarded_at: '2026-10-02 06:10:00', orders: 0, plans: 0,
+    bank: { account_masked: '********1952', ifsc: 'HDFC0000250', bank_name: 'HDFC BANK', verified: true } };
+  const bank = (id: number, last4: string, primary: boolean, removed_at: string | null = null) => ({
+    id, account_masked: `********${last4}`, ifsc: 'HDFC0000250', bank_name: 'HDFC BANK', branch: null, verified: true, primary, added_at: null, removed_at });
+  const mandate = (id: string, type: string, status: string, limit: number, bank_account_id: number) =>
+    ({ id, status, type, limit, umrn_masked: null, valid_from: null, valid_to: null, created_at: '2026-12-01 06:00:00', bank_account_id });
+  const banks = [bank(1, '0001', false), bank(2, '1952', true), bank(3, '0003', false, '2026-11-20T00:00:00Z')];
+  const mandates = [mandate('10', 'UPI', 'APPROVED', 100000, 2), mandate('11', 'E_MANDATE', 'CREATED', 500000, 1)];
+
+  const d = investorDetail({ investor: { ...investor, banks, mandate: mandates[0], mandates }, orders: [], sips: [], stps: [], swps: [] }, null, new Map());
+  assert.deepEqual(d.bankAccounts.map((b) => [b.accountNumber, b.isPayout]), [['********1952', true], ['********0001', false]]);
+  assert.equal(d.bankAccounts[0]!.id, uuidFor('bank', 14), 'the primary keeps the id the single account had');
+  assert.notEqual(d.bankAccounts[1]!.id, d.bankAccounts[0]!.id);
+  assert.deepEqual(d.mandates.map((m) => [m.id, m.type, m.status, m.limit]), [['10', 'UPI', 'APPROVED', '100000.00'], ['11', 'E_MANDATE', 'CREATED', '500000.00']]);
+
+  // an older app backend: the onboarding account and the mandate in use, as before
+  const older = investorDetail({ investor: { ...investor, mandate: mandates[0] }, orders: [], sips: [], stps: [], swps: [] }, null, new Map());
+  assert.deepEqual(older.bankAccounts.map((b) => b.accountNumber), ['********1952']);
+  assert.deepEqual(older.mandates.map((m) => m.id), ['10']);
+});

@@ -797,6 +797,30 @@ export function fatcaRejection(up: UpInvestorDetail): { registrar: 'CAMS' | 'KFi
   return null;
 }
 
+/**
+ * The investor's bank accounts: every one still linked (removed ones left out), the primary first. The primary is
+ * where new folios pay out. An older app backend sends only the onboarding account (`bank`).
+ */
+function bankAccountsOf(up: UpInvestorDetail) {
+  const linked = (up.banks ?? []).filter((b) => !b.removed_at).sort((a, b) => Number(b.primary) - Number(a.primary));
+  if (!linked.length) {
+    return up.bank
+      ? [{
+          id: uuidFor('bank', up.id), bankName: up.bank.bank_name, accountNumber: up.bank.account_masked, ifscCode: up.bank.ifsc,
+          type: 'unknown', isPayout: true, verificationStatus: up.bank.verified ? 'verified' : 'pending',
+          verificationConfidence: null, verifiedAt: null,
+        }]
+      : [];
+  }
+  return linked.map((b, i) => ({
+    // the first keeps the id the single account had, so links to it still work
+    id: i === 0 ? uuidFor('bank', up.id) : uuidFor('bank', `${up.id}:${b.id ?? `${b.account_masked}:${b.ifsc}`}`),
+    bankName: b.bank_name, accountNumber: b.account_masked ?? '', ifscCode: b.ifsc ?? '',
+    type: 'unknown', isPayout: b.primary, verificationStatus: b.verified ? 'verified' : 'pending',
+    verificationConfidence: null, verifiedAt: null,
+  }));
+}
+
 export function investorDetail(resp: UpDetailResponse, port: UpPortfolio | null, values: Map<number, number>) {
   const up = resp.investor;
   const checks = up.checks ?? {};
@@ -848,19 +872,7 @@ export function investorDetail(resp: UpDetailResponse, port: UpPortfolio | null,
         ? [{ city: up.address.city ?? null, state: up.address.state ?? null, postalCode: up.address.pincode ?? '', country: 'IN' }]
         : [],
     },
-    bankAccounts: up.bank
-      ? [{
-          id: uuidFor('bank', up.id),
-          bankName: up.bank.bank_name,
-          accountNumber: up.bank.account_masked,
-          ifscCode: up.bank.ifsc,
-          type: 'unknown',
-          isPayout: true,
-          verificationStatus: up.bank.verified ? 'verified' : 'pending',
-          verificationConfidence: null,
-          verifiedAt: null,
-        }]
-      : [],
+    bankAccounts: bankAccountsOf(up),
     nomination: {
       // A HUF can't nominate (NSE nomination_opt N).
       notApplicable: huf,
@@ -873,9 +885,10 @@ export function investorDetail(resp: UpDetailResponse, port: UpPortfolio | null,
           }]
         : [],
     },
-    mandates: up.mandate
-      ? [{ id: up.mandate.id, type: up.mandate.type ?? 'unknown', status: up.mandate.status ?? 'UNKNOWN', limit: money(up.mandate.limit) ?? '0', approvedAt: null, createdAt: iso(up.mandate.created_at) ?? '' }]
-      : [],
+    // every AutoPay on every account (an older app backend sends only the one in use)
+    mandates: (up.mandates?.length ? up.mandates : up.mandate ? [up.mandate] : []).map((m) => ({
+      id: m.id, type: m.type ?? 'unknown', status: m.status ?? 'UNKNOWN', limit: money(m.limit) ?? '0', approvedAt: null, createdAt: iso(m.created_at) ?? '',
+    })),
     huf: hufOf(up),
     nse: nseOf(up),
     investments: investments(up.id, resp.orders, plans, port, 'mandate' in up ? up.mandate ?? null : undefined),
