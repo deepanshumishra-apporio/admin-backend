@@ -20,10 +20,11 @@ const CancelCodes = ['amount_not_available', 'investment_returns_not_as_expected
   'switch_to_other_scheme', 'fund_manager_changed', 'investment_goal_complete', 'mandate_not_ready', 'invest_later', 'customer_support_not_satisfactory'] as const;
 
 // MODIFIED: cancelled because the investor (or staff) changed it; the app registered a new SIP in its place.
-export const SipStatuses = ['ACTIVE', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT', 'CANCELLED', 'MODIFIED', 'COMPLETED', 'FAILED'] as const;
+// PAYMENT_RECEIVED: the first instalment is paid, its units not allotted yet (a working day or two).
+export const SipStatuses = ['ACTIVE', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT', 'CANCELLED', 'MODIFIED', 'COMPLETED', 'FAILED'] as const;
 export type SipStatus = (typeof SipStatuses)[number];
 /** Running: a live plan, whatever its last instalment did. */
-const Running = new Set<SipStatus>(['ACTIVE', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT']);
+const Running = new Set<SipStatus>(['ACTIVE', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT']);
 // daily = every working day, calendar_day_daily = every day (the app's daily SIPs, since 25 Nov 2026)
 export const SipFrequencies = ['daily', 'calendar_day_daily', 'weekly', 'fortnightly', 'monthly', 'quarterly'] as const;
 const Sorts = ['next', 'amount', 'start', 'investor'] as const;
@@ -45,6 +46,7 @@ export function sipStatusOf(p: UpOrder): SipStatus {
   const latest = instalments(p).filter((i) => i['state'] !== 'cancelled').sort((a, b) => when(b) - when(a))[0];
   if (latest?.['state'] === 'failed') return 'BOUNCED';
   if (p.state === 'awaiting_payment') return 'AWAITING_PAYMENT';
+  if (p['allotment_pending'] === true) return 'PAYMENT_RECEIVED';
   return 'ACTIVE';
 }
 
