@@ -426,8 +426,17 @@ export type NseStatus = {
   fatca: { cams: RegistrarStatus; kfin: RegistrarStatus } | null;
   /** Null when unknown: NSE's CLIENT_AUTHORIZATION report returns no rows for HUFs, even active ones. */
   authorised: boolean | null;
-  /** The signed account-opening form at CAMS and KFin, from NSE's AOF upload report; null until one is uploaded. */
+  /**
+   * The signed account-opening form at CAMS and KFin; null until one is on NSE. From NSE's client detail report (the
+   * client as it stands now), or else its AOF upload report, which NSE answers "We are not able to process AOF Image
+   * Upload report." for some clients (RSPH000001 on production, Dec 2026) although the AOF is on file.
+   */
   aof?: { cams: RegistrarStatus; kfin: RegistrarStatus; uploadedAt: string | null } | null;
+  /**
+   * The signed FATCA form (image) for an entity, from NSE's client detail report: whether NSE holds one, and each
+   * registrar's verdict on it. It may have come from NSE's own portal, not this admin. Null when NSE reports nothing.
+   */
+  fatcaImage?: { onFile: boolean; cams: RegistrarStatus; kfin: RegistrarStatus } | null;
   /**
    * NSE's own KYC check on the entity's PAN (reports/CLIENT_KYC_REPORT). NSE's FAQ: a non-demat client orders only
    * once FATCA is present, an eLog or AOF exists and KYC is verified. Null when NSE reports nothing.
@@ -448,14 +457,22 @@ function fatcaTime(value: unknown): number {
 export async function readStatus(clientCode: string, pan: string): Promise<NseStatus> {
   const today = new Date(Date.now() + 5.5 * 3_600_000);
   const ddmmyyyy = (d: Date) => d.toISOString().slice(0, 10).split('-').reverse().join('-');
-  const [master, auth, fatca, aof, kycReport] = await Promise.all([
+  const weekAgo = ddmmyyyy(new Date(today.getTime() - 7 * 86_400_000));
+  const [master, auth, fatca, aof, kycReport, detail] = await Promise.all([
     nsePost('reports/client_master_report', { client_code: clientCode, PAN: '', from_date: '', to_date: '' }),
-    nsePost('reports/CLIENT_AUTHORIZATION', { from_date: ddmmyyyy(new Date(today.getTime() - 7 * 86_400_000)), to_date: ddmmyyyy(today), client_code: clientCode }),
+    nsePost('reports/CLIENT_AUTHORIZATION', { from_date: weekAgo, to_date: ddmmyyyy(today), client_code: clientCode }),
     nsePost('reports/FATCA_REPORT', { pan_pkern_no: pan, from_date: '', to_date: '' }),
     nsePost('reports/AOF_IMAGE_UPLOAD_REPORT', { client_code: clientCode, from_date: '', to_date: '' }),
     // The KYC report is newer than the rest; a failure there must not hide the other statuses.
     nsePost('reports/CLIENT_KYC_REPORT', { pan_no: '', client_code: clientCode, from_date: '', to_date: '' }).catch(() => null),
+    // The client as NSE holds it now: AOF and FATCA image on file, and each registrar's verdict on them. The dates are
+    // mandatory but ignored when a client code is given (spec 1.9.8, p125).
+    nsePost('reports/CLIENT_DETAIL_REPORT', { from_date: weekAgo, to_date: ddmmyyyy(today), client_code: clientCode }).catch(() => null),
   ]);
+  const cd = rows(detail).find((r) => up(r.client_code) === clientCode) ?? null;
+  const onFile = (v: unknown) => up(v) === 'Y';
+  const fromDetail = (doc: 'normal_aof' | 'fatca', rta: 'cams' | 'kfin') => registrarStatus(
+    cd[`first_holder_${doc}_${rta}_upload_status`], cd[`first_holder_${doc}_${rta}_response_status`], cd[`first_holder_${doc}_${rta}_remarks`]);
   const k = rows(kycReport).find((r) => up(r.client_code) === clientCode) ?? null;
   const kycStatus = k ? trim(k.kyc_status) : '';
   // "18/01/2025 11:58 AM": no seconds, unlike FATCA_REPORT's times.
@@ -474,7 +491,12 @@ export async function readStatus(clientCode: string, pan: string): Promise<NseSt
       kfin: registrarStatus(f.kfinuploadstatus, f.kfinresponsestatus, f.kfinremarks),
     } : null,
     authorised: authStatus ? /SUCCESS|AUTHORI[SZ]E/i.test(authStatus) : null,
-    aof: o ? { cams: aofStatus(o.cams_status, o.cams_reason), kfin: aofStatus(o.kfin_status, o.kfin_reason), uploadedAt: trim(o.created_at) || null } : null,
+    aof: cd && onFile(cd.first_holder_normal_aof_exists)
+      ? { cams: fromDetail('normal_aof', 'cams'), kfin: fromDetail('normal_aof', 'kfin'), uploadedAt: o ? trim(o.created_at) || null : null }
+      : o ? { cams: aofStatus(o.cams_status, o.cams_reason), kfin: aofStatus(o.kfin_status, o.kfin_reason), uploadedAt: trim(o.created_at) || null } : null,
+    fatcaImage: cd && trim(cd.first_holder_fatca_image_exists)
+      ? { onFile: onFile(cd.first_holder_fatca_image_exists), cams: fromDetail('fatca', 'cams'), kfin: fromDetail('fatca', 'kfin') }
+      : null,
     kyc: kycStatus ? { status: kycStatus, remark: trim(k.status_remark) || null, failed: kycFailed(kycStatus) } : null,
     checkedAt: new Date().toISOString(),
   };
