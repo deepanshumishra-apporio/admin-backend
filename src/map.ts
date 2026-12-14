@@ -132,6 +132,15 @@ export const isOrder = (o: UpOrder): boolean => o.kind in OrderKinds;
 const ActivePlanStates = new Set(['active', 'confirmed', 'awaiting_payment']);
 export const planActive = (p: UpOrder): boolean => ActivePlanStates.has(p.state);
 
+/**
+ * A SIP FP calls `active` whose first instalment has not been paid yet. FP marks a SIP active as soon as the investor
+ * consents, before any money moves, so staff read "Active" as running when nothing has been debited. Until an
+ * instalment is paid it is Scheduled; it is still a registered SIP, so it counts wherever live SIPs are counted.
+ */
+export const sipScheduled = (p: UpOrder): boolean =>
+  p.kind === 'sip' && p.state === 'active' && p['allotment_pending'] !== true && !(Number(p['paid_count'] ?? 0) > 0) &&
+  !installmentOrders(p).some((i) => i['state'] === 'successful' || i['state'] === 'reversed');
+
 /** How many times a year each frequency debits, to put every SIP on a monthly footing. */
 const PerYear: Record<string, number> = { daily: 250, calendar_day_daily: 365, weekly: 52, fortnightly: 26, monthly: 12, quarterly: 4, half_yearly: 2, yearly: 1 };
 /**
@@ -245,8 +254,9 @@ export function toPlan(p: UpOrder, mandate: UpMandate | null = null) {
     units: unitsOf(p['plan_units']),
     frequency: p.frequency ?? 'monthly',
     installmentDay: num(p.installment_day),
-    // paid, units not allotted yet (settledPlan): "Payment received", as the app says
-    state: p['allotment_pending'] === true ? 'payment_received' : p.state,
+    // paid, units not allotted yet (settledPlan): "Payment received", as the app says; active at FP with no instalment
+    // paid yet: "Scheduled" (sipScheduled)
+    state: p['allotment_pending'] === true ? 'payment_received' : sipScheduled(p) ? 'scheduled' : p.state,
     startDate: iso(p.start_date),
     endDate: iso(p['end_date']),
     nextInstallmentDate: iso(p.next_debit ?? p.next_installment_date),

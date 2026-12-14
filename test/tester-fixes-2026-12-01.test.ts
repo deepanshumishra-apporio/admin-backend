@@ -32,7 +32,9 @@ test('a pause is "Paused" only once it has begun', () => {
   assert.equal(pausedNow(plan({ pause: { from: '2027-01-02' } }), now), false);
   assert.equal(pausedNow(plan({ pause: { from: '2026-12-02' } }), now), true);
   assert.equal(pausedNow(plan({}), now), false);
-  assert.equal(sipStatusOf(plan({ pause: { started: false, from: '2027-01-02' } })), 'ACTIVE');
+  // (one instalment paid: with none it would be Scheduled, not Active)
+  const paid = [{ id: 'mfp_1', state: 'successful', amount: 500, scheduled_on: '2026-11-05' }];
+  assert.equal(sipStatusOf(plan({ installments: paid, pause: { started: false, from: '2027-01-02' } })), 'ACTIVE');
   assert.equal(sipStatusOf(plan({ pause: { started: true, from: '2026-12-02' } })), 'PAUSED');
 });
 

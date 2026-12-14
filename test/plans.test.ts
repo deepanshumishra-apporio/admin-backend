@@ -66,6 +66,24 @@ test('a paid SIP runs as "Payment received" until allotted, an unpaid one keeps 
   assert.equal(toPlan(allotted).state, 'active');
 });
 
+test('a SIP FP calls active with nothing paid yet is Scheduled, not Active', async () => {
+  const { toPlan } = await import('../src/map.ts');
+  const { sipStatusOf } = await import('../src/routes/sips.ts');
+  // No up-front payment, first AutoPay instalment on 05 Jan: FP already says active (PROD: 0 of 120, shown "Active")
+  const fresh: UpOrder = { ...sip('successful', {}, 'active'), installments: [] };
+  assert.equal(toPlan(fresh).state, 'scheduled');
+  assert.equal(sipStatusOf(fresh), 'SCHEDULED');
+  // its first AutoPay instalment sent for debit, not paid yet: still scheduled
+  const debiting = { ...fresh, installments: [{ id: 'mfp_1', state: 'submitted', amount: 100, scheduled_on: '2027-01-05' }] };
+  assert.equal(sipStatusOf(debiting), 'SCHEDULED');
+  // the first instalment allotted, or the app's paid_count says one was: Active
+  assert.equal(toPlan({ ...fresh, installments: [{ id: 'mfp_1', state: 'successful', amount: 100 }] }).state, 'active');
+  assert.equal(sipStatusOf({ ...fresh, paid_count: 1 }), 'ACTIVE');
+  // a failed first debit is Bounced, a paused one Paused: those win over Scheduled
+  assert.equal(sipStatusOf({ ...fresh, installments: [{ id: 'mfp_1', state: 'failed', amount: 100, scheduled_on: '2027-01-05' }] }), 'BOUNCED');
+  assert.equal(sipStatusOf({ ...fresh, pause: { started: true, from: '2026-12-01', to: '2027-01-31' } }), 'PAUSED');
+});
+
 test('the transactions row shows the up-front payment the same way', () => {
   assert.equal(paymentOf(sip('successful', { received: false }, 'active')), 'SUCCESS');
   assert.equal(paymentOf(sip('submitted', { received: true })), 'SUCCESS');
