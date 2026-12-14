@@ -6,7 +6,7 @@
 import { actorOf, audit, authenticate, need } from '../auth.ts';
 import { Csv, HttpError, listParam, page, pageParams, toCsv, uuidParam, type Ctx, type Router } from '../http.ts';
 import { snapshot, type Snapshot } from '../investors.ts';
-import { cancelReasonOf, iso, istDate, money, money0, monthlyAmount, ms, pausedNow, planActive, unitsOf } from '../map.ts';
+import { cancelReasonOf, iso, istDate, money, money0, monthlyAmount, ms, pausedNow, planActive, sipScheduled, unitsOf } from '../map.ts';
 import { uuidFor } from '../security.ts';
 import { investorDetail, portfolio, upstreamPost, type UpOrder } from '../upstream.ts';
 
@@ -21,10 +21,11 @@ const CancelCodes = ['amount_not_available', 'investment_returns_not_as_expected
 
 // MODIFIED: cancelled because the investor (or staff) changed it; the app registered a new SIP in its place.
 // PAYMENT_RECEIVED: the first instalment is paid, its units not allotted yet (a working day or two).
-export const SipStatuses = ['ACTIVE', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT', 'CANCELLED', 'MODIFIED', 'COMPLETED', 'FAILED'] as const;
+// SCHEDULED: registered and active at FP, but no instalment paid yet (map.ts sipScheduled).
+export const SipStatuses = ['ACTIVE', 'SCHEDULED', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT', 'CANCELLED', 'MODIFIED', 'COMPLETED', 'FAILED'] as const;
 export type SipStatus = (typeof SipStatuses)[number];
 /** Running: a live plan, whatever its last instalment did. */
-const Running = new Set<SipStatus>(['ACTIVE', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT']);
+const Running = new Set<SipStatus>(['ACTIVE', 'SCHEDULED', 'PAYMENT_RECEIVED', 'PAUSED', 'BOUNCED', 'AWAITING_PAYMENT']);
 // daily = every working day, calendar_day_daily = every day (the app's daily SIPs, since 25 Nov 2026)
 export const SipFrequencies = ['daily', 'calendar_day_daily', 'weekly', 'fortnightly', 'monthly', 'quarterly'] as const;
 const Sorts = ['next', 'amount', 'start', 'investor'] as const;
@@ -36,7 +37,8 @@ const when = (i: Instalment) => ms(i['scheduled_on'] ?? i['traded_on'] ?? i['cre
 
 /**
  * Where a SIP stands, as staff think of it. Bounced: live, but its latest instalment failed. Paused: skipping
- * instalments now. Awaiting payment: registered, first instalment not paid yet.
+ * instalments now. Awaiting payment: registered, up-front first instalment not paid yet. Scheduled: registered with no
+ * up-front payment, and no AutoPay instalment paid yet.
  */
 export function sipStatusOf(p: UpOrder): SipStatus {
   if (p.state === 'cancelled') return p.replaced_by ? 'MODIFIED' : 'CANCELLED';
@@ -47,6 +49,7 @@ export function sipStatusOf(p: UpOrder): SipStatus {
   if (latest?.['state'] === 'failed') return 'BOUNCED';
   if (p.state === 'awaiting_payment') return 'AWAITING_PAYMENT';
   if (p['allotment_pending'] === true) return 'PAYMENT_RECEIVED';
+  if (sipScheduled(p)) return 'SCHEDULED';
   return 'ACTIVE';
 }
 
