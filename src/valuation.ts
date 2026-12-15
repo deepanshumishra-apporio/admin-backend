@@ -71,7 +71,9 @@ export const currentBreakdowns = (): Map<number, Breakdown> => breakdowns;
 
 async function refresh(): Promise<void> {
   const { investors, orders } = await lists(SystemActor, { fresh: true });
-  const invested = new Set(orders.filter((o) => o.state === 'successful').map((o) => o.user_id));
+  // A SIP plan is never `successful` itself; without its paid instalments, SIP-only investors would never be valued.
+  const paid = (o: (typeof orders)[number]) => o.state === 'successful' || (o.installments ?? []).some((i) => i['state'] === 'successful');
+  const invested = new Set(orders.filter(paid).map((o) => o.user_id));
   const targets = investors.filter((i) => invested.has(i.id));
   const next = new Map<number, number>();
   const nextBreakdowns = new Map<number, Breakdown>();
